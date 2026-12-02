@@ -660,6 +660,101 @@ async function findMirrorRef(supabase: any, googleEventId: string) {
   return null;
 }
 
+/** Verdadeiro quando o Google Agenda respondeu 404 (não existe) ou 410 (removido). */
+export function isGoogleNotFound(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\[(404|410)\]/.test(msg);
+}
+
+/**
+ * Quando um evento vinculado a uma reunião ou tarefa não existe mais no Google
+ * Agenda (404/410 — ex.: apagado lá ou de uma agenda antiga desconectada),
+ * recria o evento na agenda conectada e atualiza os IDs salvos no LUCK.
+ */
+async function recreateMissingGoogleEvent(
+  supabase: any,
+  userId: string,
+  oldGoogleEventId: string,
+  override: {
+    title?: string;
+    startsAt?: string | null;
+    endsAt?: string | null;
+    notes?: string | null;
+    location?: string | null;
+    allDay?: boolean;
+  },
+) {
+  const { data: meeting } = await supabase
+    .from("meetings")
+    .select("id, title, starts_at, ends_at, notes, location, source")
+    .eq("google_event_id", oldGoogleEventId)
+    .limit(1)
+    .maybeSingle();
+
+  if (meeting) {
+    const startsAt = override.startsAt ?? meeting.starts_at;
+    const endsAt = override.endsAt !== undefined ? override.endsAt : meeting.ends_at;
+    const res = await runCalendarPush(supabase, userId, {
+      title: override.title ?? meeting.title,
+      startsAt,
+      endsAt,
+      notes: override.notes !== undefined ? override.notes : meeting.notes,
+      location: override.location !== undefined ? override.location : meeting.location,
+      source: meeting.source,
+      allDay: override.allDay,
+    });
+    if (res.eventId) {
+      await supabase
+        .from("meetings")
+        .update({
+          google_event_id: res.eventId,
+          google_account: res.calendarId,
+          mirror_event_id: res.mirrorEventId ?? null,
+          mirror_account: res.mirrorAccount ?? null,
+          external_url: res.url ?? null,
+        })
+        .eq("id", meeting.id);
+      return { ok: true as const, recreated: true as const };
+    }
+    return { ok: true as const, alreadyGone: true as const };
+  }
+
+  const { data: task } = await supabase
+    .from("tasks")
+    .select("id, title, notes, source, due_date, due_time")
+    .eq("google_event_id", oldGoogleEventId)
+    .limit(1)
+    .maybeSingle();
+
+  if (task && (override.startsAt || task.due_date)) {
+    const time = task.due_time ? String(task.due_time).slice(0, 5) : null;
+    const startsAt = override.startsAt ?? `${task.due_date}T${time ?? "09:00"}:00`;
+    const res = await runCalendarPush(supabase, userId, {
+      title: override.title ?? task.title,
+      startsAt,
+      notes: override.notes !== undefined ? override.notes : task.notes,
+      source: task.source,
+      allDay: override.allDay ?? !task.due_time,
+    });
+    if (res.eventId) {
+      await supabase
+        .from("tasks")
+        .update({
+          google_event_id: res.eventId,
+          google_account: res.calendarId,
+          mirror_event_id: res.mirrorEventId ?? null,
+          mirror_account: res.mirrorAccount ?? null,
+          external_url: res.url ?? null,
+        })
+        .eq("id", task.id);
+      return { ok: true as const, recreated: true as const };
+    }
+    return { ok: true as const, alreadyGone: true as const };
+  }
+
+  return { ok: true as const, alreadyGone: true as const };
+}
+
 
 export async function runMoveGoogleEvent(
   supabase: any,
@@ -674,33 +769,52 @@ export async function runMoveGoogleEvent(
 ) {
   await assertMember(supabase, userId);
   const accounts = connectedAccounts();
-  let lastErr: unknown = null;
-  for (const acc of accounts) {
-    try {
-      const start = brtDate(data.startsAt);
-      const end = data.endsAt
-        ? brtDate(data.endsAt)
-        : new Date(start.getTime() + 60 * 60 * 1000);
-      if (data.allDay) {
-        // Evento de dia inteiro continua de dia inteiro no Google (datas, sem hora).
-        const brt = (d: Date) => new Date(d.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10);
-        const day = brt(start);
+  const start = brtDate(data.startsAt);
+  const end = data.endsAt
+    ? brtDate(data.endsAt)
+    : new Date(start.getTime() + 60 * 60 * 1000);
+  const day = data.allDay
+    ? new Date(start.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10)
+    : null;
+  const body = data.allDay && day
+    ? (() => {
         const next = new Date(`${day}T12:00:00Z`);
         next.setUTCDate(next.getUTCDate() + 1);
-        await patchEvent(acc.key, data.googleAccount, data.googleEventId, {
-          start: { date: day },
-          end: { date: next.toISOString().slice(0, 10) },
-        });
-        return { ok: true };
-      }
-      await patchEvent(acc.key, data.googleAccount, data.googleEventId, {
+        return { start: { date: day }, end: { date: next.toISOString().slice(0, 10) } };
+      })()
+    : {
         start: { dateTime: start.toISOString(), timeZone: "America/Sao_Paulo" },
         end: { dateTime: end.toISOString(), timeZone: "America/Sao_Paulo" },
-      });
+      };
+
+  const mirror = await findMirrorRef(supabase, data.googleEventId);
+  let lastErr: unknown = null;
+  let allNotFound = accounts.length > 0;
+  for (const acc of accounts) {
+    try {
+      await patchEvent(acc.key, data.googleAccount, data.googleEventId, body);
+      if (mirror) {
+        for (const a of accounts) {
+          try {
+            await patchEvent(a.key, mirror.account, mirror.eventId, body);
+            break;
+          } catch {
+            /* tenta a próxima conta */
+          }
+        }
+      }
       return { ok: true };
     } catch (e) {
+      if (!isGoogleNotFound(e)) allNotFound = false;
       lastErr = e;
     }
+  }
+  if (allNotFound) {
+    return recreateMissingGoogleEvent(supabase, userId, data.googleEventId, {
+      startsAt: day ?? data.startsAt,
+      endsAt: data.endsAt,
+      allDay: data.allDay,
+    });
   }
   throw new Error(`Não consegui atualizar no Google: ${(lastErr as Error)?.message ?? "erro"}`);
 }
@@ -740,6 +854,7 @@ export async function runPatchGoogleEvent(
     body.end = { dateTime: end.toISOString(), timeZone: "America/Sao_Paulo" };
   }
   let lastErr: unknown = null;
+  let allNotFound = accounts.length > 0;
   const mirror = await findMirrorRef(supabase, data.googleEventId);
   for (const acc of accounts) {
     try {
@@ -756,8 +871,19 @@ export async function runPatchGoogleEvent(
       }
       return { ok: true };
     } catch (e) {
+      if (!isGoogleNotFound(e)) allNotFound = false;
       lastErr = e;
     }
+  }
+  if (allNotFound) {
+    return recreateMissingGoogleEvent(supabase, userId, data.googleEventId, {
+      title: data.title,
+      startsAt: data.startsAt,
+      endsAt: data.endsAt,
+      notes: data.notes,
+      location: data.location,
+      allDay: data.allDay,
+    });
   }
   throw new Error(`Não consegui atualizar no Google: ${(lastErr as Error)?.message ?? "erro"}`);
 }
@@ -783,20 +909,21 @@ export async function runDeleteGoogleEvent(
     }
   };
   let lastErr: unknown = null;
+  let allNotFound = accounts.length > 0;
   for (const acc of accounts) {
     try {
       await deleteEvent(acc.key, data.googleAccount, data.googleEventId);
       await removeMirror();
       return { ok: true };
     } catch (e) {
-      const msg = (e as Error)?.message ?? "";
-      // Já apagado/inexistente no Google → sucesso idempotente.
-      if (/\[(404|410)\]/.test(msg)) {
-        await removeMirror();
-        return { ok: true, alreadyGone: true };
-      }
+      if (!isGoogleNotFound(e)) allNotFound = false;
       lastErr = e;
     }
+  }
+  // Só considera já apagado se TODAS as contas conectadas responderam 404/410.
+  if (allNotFound) {
+    await removeMirror();
+    return { ok: true, alreadyGone: true };
   }
   throw new Error(`Não consegui apagar no Google: ${(lastErr as Error)?.message ?? "erro"}`);
 

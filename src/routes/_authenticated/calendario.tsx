@@ -570,6 +570,7 @@ function CalendarPage() {
             allDay: isAllDay({ starts_at: newStartIso, ends_at: newEndIso }),
           },
         });
+        qc.invalidateQueries({ queryKey: ["meetings"] });
         toast.success("Evento movido (LUCK + Google)");
       } catch (e: any) {
         toast.error("Movi aqui mas não no Google: " + (e?.message ?? "erro"));
