@@ -675,6 +675,57 @@ async function findMirrorRef(supabase: any, googleEventId: string) {
   return null;
 }
 
+/**
+ * Corpo de horário para PATCH no Google. Ao trocar "dia inteiro" ↔ "com horário",
+ * o Google exige limpar o outro formato (date/dateTime = null); sem isso ele
+ * responde 400 "Invalid start time".
+ */
+export function googleTimeBody(
+  t: { allDay: true; day: string; nextDay: string } | { allDay: false; startIso: string; endIso: string },
+) {
+  if (t.allDay) {
+    return {
+      start: { date: t.day, dateTime: null, timeZone: null },
+      end: { date: t.nextDay, dateTime: null, timeZone: null },
+    };
+  }
+  return {
+    start: { date: null, dateTime: t.startIso, timeZone: "America/Sao_Paulo" },
+    end: { date: null, dateTime: t.endIso, timeZone: "America/Sao_Paulo" },
+  };
+}
+
+/** Verdadeiro quando o Google respondeu 403 (essa conta não tem acesso à agenda). */
+export function isGoogleForbidden(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\[403\]/.test(msg);
+}
+
+/**
+ * Tenta a operação em cada conta conectada. Uma conta sem acesso (403) ou que
+ * não enxerga o evento (404) não esconde o erro real de outra conta.
+ * Devolve "gone" só quando nenhuma conta achou o evento.
+ */
+export async function tryEachAccount<T>(
+  accounts: { key: string }[],
+  op: (key: string) => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; gone: boolean; error: unknown }> {
+  let realErr: unknown = null;
+  let anyErr: unknown = null;
+  let sawNotFound = false;
+  for (const acc of accounts) {
+    try {
+      return { ok: true, value: await op(acc.key) };
+    } catch (e) {
+      anyErr = e;
+      if (isGoogleNotFound(e)) sawNotFound = true;
+      else if (!isGoogleForbidden(e)) realErr = e;
+    }
+  }
+  if (realErr) return { ok: false, gone: false, error: realErr };
+  return { ok: false, gone: sawNotFound, error: anyErr };
+}
+
 /** Verdadeiro quando o Google Agenda respondeu 404 (não existe) ou 410 (removido). */
 export function isGoogleNotFound(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? "");
@@ -813,36 +864,20 @@ export async function runMoveGoogleEvent(
     ? (() => {
         const next = new Date(`${day}T12:00:00Z`);
         next.setUTCDate(next.getUTCDate() + 1);
-        return { start: { date: day }, end: { date: next.toISOString().slice(0, 10) } };
+        return googleTimeBody({ allDay: true, day, nextDay: next.toISOString().slice(0, 10) });
       })()
-    : {
-        start: { dateTime: start.toISOString(), timeZone: "America/Sao_Paulo" },
-        end: { dateTime: end.toISOString(), timeZone: "America/Sao_Paulo" },
-      };
+    : googleTimeBody({ allDay: false, startIso: start.toISOString(), endIso: end.toISOString() });
 
   const mirror = await findMirrorRef(supabase, data.googleEventId);
-  let lastErr: unknown = null;
-  let allNotFound = accounts.length > 0;
-  for (const acc of accounts) {
-    try {
-      await patchEvent(acc.key, data.googleAccount, data.googleEventId, body);
-      if (mirror) {
-        for (const a of accounts) {
-          try {
-            await patchEvent(a.key, mirror.account, mirror.eventId, body);
-            break;
-          } catch {
-            /* tenta a próxima conta */
-          }
-        }
-      }
-      return { ok: true };
-    } catch (e) {
-      if (!isGoogleNotFound(e)) allNotFound = false;
-      lastErr = e;
-    }
+  const r = await tryEachAccount(accounts, (key) =>
+    patchEvent(key, data.googleAccount, data.googleEventId, body),
+  );
+  if (r.ok) {
+    if (mirror) await tryEachAccount(accounts, (key) => patchEvent(key, mirror.account, mirror.eventId, body));
+    return { ok: true };
   }
-  if (allNotFound) {
+  const lastErr = r.error;
+  if (r.gone) {
     return recreateMissingGoogleEvent(supabase, userId, data.googleEventId, {
       startsAt: day ?? data.startsAt,
       endsAt: data.endsAt,
@@ -874,41 +909,26 @@ export async function runPatchGoogleEvent(
   if (data.location !== undefined) body.location = data.location ?? "";
   if (data.startsAt && data.allDay) {
     const day = data.startsAt.slice(0, 10);
-    const next = new Date(`${day}T00:00:00`);
-    next.setDate(next.getDate() + 1);
-    body.start = { date: day };
-    body.end = { date: next.toISOString().slice(0, 10) };
+    const next = new Date(`${day}T12:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    Object.assign(body, googleTimeBody({ allDay: true, day, nextDay: next.toISOString().slice(0, 10) }));
   } else if (data.startsAt) {
     const start = brtDate(data.startsAt);
     const end = data.endsAt
       ? brtDate(data.endsAt)
       : new Date(start.getTime() + 60 * 60 * 1000);
-    body.start = { dateTime: start.toISOString(), timeZone: "America/Sao_Paulo" };
-    body.end = { dateTime: end.toISOString(), timeZone: "America/Sao_Paulo" };
+    Object.assign(body, googleTimeBody({ allDay: false, startIso: start.toISOString(), endIso: end.toISOString() }));
   }
-  let lastErr: unknown = null;
-  let allNotFound = accounts.length > 0;
   const mirror = await findMirrorRef(supabase, data.googleEventId);
-  for (const acc of accounts) {
-    try {
-      await patchEvent(acc.key, data.googleAccount, data.googleEventId, body);
-      if (mirror) {
-        for (const a of accounts) {
-          try {
-            await patchEvent(a.key, mirror.account, mirror.eventId, body);
-            break;
-          } catch {
-            /* tenta a próxima conta */
-          }
-        }
-      }
-      return { ok: true };
-    } catch (e) {
-      if (!isGoogleNotFound(e)) allNotFound = false;
-      lastErr = e;
-    }
+  const r = await tryEachAccount(accounts, (key) =>
+    patchEvent(key, data.googleAccount, data.googleEventId, body),
+  );
+  if (r.ok) {
+    if (mirror) await tryEachAccount(accounts, (key) => patchEvent(key, mirror.account, mirror.eventId, body));
+    return { ok: true };
   }
-  if (allNotFound) {
+  const lastErr = r.error;
+  if (r.gone) {
     return recreateMissingGoogleEvent(supabase, userId, data.googleEventId, {
       title: data.title,
       startsAt: data.startsAt,
@@ -941,20 +961,16 @@ export async function runDeleteGoogleEvent(
       }
     }
   };
-  let lastErr: unknown = null;
-  let allNotFound = accounts.length > 0;
-  for (const acc of accounts) {
-    try {
-      await deleteEvent(acc.key, data.googleAccount, data.googleEventId);
-      await removeMirror();
-      return { ok: true };
-    } catch (e) {
-      if (!isGoogleNotFound(e)) allNotFound = false;
-      lastErr = e;
-    }
+  const r = await tryEachAccount(accounts, (key) =>
+    deleteEvent(key, data.googleAccount, data.googleEventId),
+  );
+  if (r.ok) {
+    await removeMirror();
+    return { ok: true };
   }
-  // Só considera já apagado se TODAS as contas conectadas responderam 404/410.
-  if (allNotFound) {
+  const lastErr = r.error;
+  // Só considera já apagado se nenhuma conta achou o evento (404/410 ou sem acesso).
+  if (r.gone) {
     await removeMirror();
     return { ok: true, alreadyGone: true };
   }
