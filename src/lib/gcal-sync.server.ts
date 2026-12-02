@@ -291,6 +291,10 @@ export async function runCalendarSync(supabase: any, userId: string) {
       }
 
 
+      const nowIso = new Date().toISOString();
+      const googleUpdatedById = new Map<string, string | undefined>();
+      for (const e of candidates) googleUpdatedById.set(e.id, e.updated);
+
       const rows = candidates
         .flatMap((e) => {
           const startsAt = eventStart(e);
@@ -338,7 +342,8 @@ export async function runCalendarSync(supabase: any, userId: string) {
             external_url: e.hangoutLink ?? e.htmlLink ?? null,
             google_event_id: e.id,
             google_account: cal.id,
-            synced_at: new Date().toISOString(),
+            synced_at: nowIso,
+            updated_at: nowIso,
           }];
         });
 
@@ -346,22 +351,32 @@ export async function runCalendarSync(supabase: any, userId: string) {
 
       if (rows.length > 0) {
         // A empresa escolhida pela Ana (ex.: Brand.Pe) vale mais que a regra
-        // automática: reuniões já existentes mantêm a empresa atual.
+        // automática: reuniões já existentes mantêm a empresa atual. E qualquer
+        // compromisso movido/editado no LUCK depois da última sincronização não
+        // pode voltar para o horário antigo do Google enquanto o Google não
+        // tiver uma edição mais recente que a do LUCK.
         const { data: existingRows } = await supabase
           .from("meetings")
-          .select("google_event_id, source")
+          .select("google_event_id, source, updated_at, synced_at")
           .eq("google_account", cal.id)
           .in("google_event_id", rows.map((r) => r.google_event_id));
-        const keep = new Map<string, string>();
-        for (const r of existingRows ?? []) if (r.source) keep.set(r.google_event_id, r.source);
-        for (const r of rows) {
-          const cur = keep.get(r.google_event_id);
-          if (cur) r.source = cur as typeof r.source;
+        const existingById = new Map<
+          string,
+          { source?: string | null; updated_at?: string | null; synced_at?: string | null }
+        >();
+        for (const r of existingRows ?? []) existingById.set(r.google_event_id, r);
+        const rowsToUpsert = rows.filter((r) => {
+          const cur = existingById.get(r.google_event_id);
+          if (!cur) return true;
+          if (cur.source) r.source = cur.source as typeof r.source;
+          return !shouldKeepLocalMeetingEdit(cur, googleUpdatedById.get(r.google_event_id));
+        });
+        if (rowsToUpsert.length > 0) {
+          const { error } = await supabase
+            .from("meetings")
+            .upsert(rowsToUpsert, { onConflict: "google_account,google_event_id" });
+          if (error) throw new Error(error.message);
         }
-        const { error } = await supabase
-          .from("meetings")
-          .upsert(rows, { onConflict: "google_account,google_event_id" });
-        if (error) throw new Error(error.message);
       }
 
       for (const e of candidates) {
@@ -666,6 +681,24 @@ export function isGoogleNotFound(err: unknown): boolean {
   return /\[(404|410)\]/.test(msg);
 }
 
+/**
+ * Verdadeiro quando o compromisso foi movido/editado no LUCK depois da última
+ * sincronização e o Google Agenda não tem uma edição mais recente que a do LUCK.
+ */
+export function shouldKeepLocalMeetingEdit(
+  existing: { updated_at?: string | null; synced_at?: string | null },
+  googleUpdated?: string | null,
+): boolean {
+  if (!existing.updated_at || !existing.synced_at) return false;
+  const localMs = Date.parse(existing.updated_at);
+  const syncedMs = Date.parse(existing.synced_at);
+  if (!Number.isFinite(localMs) || !Number.isFinite(syncedMs)) return false;
+  if (localMs <= syncedMs + 5_000) return false;
+  if (!googleUpdated) return true;
+  const googleMs = Date.parse(googleUpdated);
+  if (!Number.isFinite(googleMs)) return true;
+  return googleMs <= localMs;
+}
 /**
  * Quando um evento vinculado a uma reunião ou tarefa não existe mais no Google
  * Agenda (404/410 — ex.: apagado lá ou de uma agenda antiga desconectada),

@@ -495,7 +495,9 @@ function CalendarPage() {
     const nextTime = minutes === null ? t.due_time ?? null : `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}:00`;
     if (t.due_date === targetKey && (t.due_time ?? null) === nextTime) return;
     qc.setQueryData<Task[]>(["tasks"], (old) =>
-      (old ?? []).map((x) => (x.id === t.id ? ({ ...x, due_date: targetKey, due_time: nextTime } as Task) : x)),
+      (old ?? []).map((x) =>
+        x.id === t.id ? ({ ...x, due_date: targetKey, start_date: targetKey, due_time: nextTime } as Task) : x,
+      ),
     );
     const { error } = await supabase
       .from("tasks")
@@ -509,6 +511,7 @@ function CalendarPage() {
     const { syncTaskToCalendar } = await import("@/lib/task-calendar.functions");
     try {
       await syncTaskToCalendar({ data: { taskId: t.id } });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
       toast.success("Tarefa movida (LUCK + Google)");
     } catch {
       toast.success("Tarefa movida");
@@ -550,7 +553,7 @@ function CalendarPage() {
     );
     const { error } = await supabase
       .from("meetings")
-      .update({ starts_at: newStartIso, ends_at: newEndIso ?? m.ends_at })
+      .update({ starts_at: newStartIso, ends_at: newEndIso ?? m.ends_at, updated_at: new Date().toISOString() })
       .eq("id", m.id);
     if (error) {
       toast.error("Não movi: " + error.message);
@@ -587,7 +590,10 @@ function CalendarPage() {
     qc.setQueryData<Meeting[]>(["meetings"], (old) =>
       (old ?? []).map((x) => (x.id === m.id ? ({ ...x, ends_at: endIso } as Meeting) : x)),
     );
-    const { error } = await supabase.from("meetings").update({ ends_at: endIso }).eq("id", m.id);
+    const { error } = await supabase
+      .from("meetings")
+      .update({ ends_at: endIso, updated_at: new Date().toISOString() })
+      .eq("id", m.id);
     if (error) {
       toast.error(error.message);
       qc.invalidateQueries({ queryKey: ["meetings"] });
@@ -700,7 +706,7 @@ function CalendarPage() {
     void (async () => {
       const { error } = await supabase
         .from("meetings")
-        .update({ title: v.title, starts_at: startIso, ends_at: endIso })
+        .update({ title: v.title, starts_at: startIso, ends_at: endIso, updated_at: new Date().toISOString() })
         .eq("id", m.id);
       if (error) {
         toast.error(error.message);

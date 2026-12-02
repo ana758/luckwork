@@ -407,7 +407,7 @@ function TasksPage() {
       if (isMeeting) {
         const { error } = await supabase
           .from("meetings")
-          .update({ title: payload.title, notes: payload.notes })
+          .update({ title: payload.title, notes: payload.notes, updated_at: new Date().toISOString() })
           .eq("id", realId);
         if (error) throw new Error(error.message);
         return;

@@ -340,7 +340,9 @@ function MeetingDetail({
     const request = chain.current.then(async () => {
       if (value === saved.current) return;
       if (mounted.current) setSaveState("Salvando…");
-      await withAuthRetry(() => supabase.from("meetings").update({ notes: value || null }).eq("id", meeting.id));
+      await withAuthRetry(() =>
+        supabase.from("meetings").update({ notes: value || null, updated_at: new Date().toISOString() }).eq("id", meeting.id),
+      );
       saved.current = value;
       qc.setQueryData<Meeting[]>(["meetings"], (old) =>
         old?.map((item) => (item.id === meeting.id ? { ...item, notes: value || null } : item)),

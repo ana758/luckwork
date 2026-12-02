@@ -45,6 +45,7 @@ export type GEvent = {
   location?: string;
   htmlLink?: string;
   status?: string;
+  updated?: string;
   start?: { dateTime?: string; date?: string };
   end?: { dateTime?: string; date?: string };
   attendees?: { email?: string; displayName?: string }[];

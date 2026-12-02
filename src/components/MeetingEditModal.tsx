@@ -70,6 +70,7 @@ export function MeetingEditModal({
           source,
           notes: notes.trim() || null,
           starts_at: newStart,
+          updated_at: new Date().toISOString(),
         })
         .eq("id", meeting.id);
       if (error) throw new Error(error.message);
