@@ -85,7 +85,9 @@ export function MeetingEditModal({
               googleAccount: meeting.google_account,
               googleEventId: meeting.google_event_id,
               title: title.trim(),
-              startsAt: newStart,
+              // Só envia o horário quando mudou: assim um compromisso de dia
+              // inteiro não vira compromisso com horário ao editar só o nome.
+              ...(newStart !== new Date(meeting.starts_at).toISOString() ? { startsAt: newStart } : {}),
               notes: notes.trim() || null,
             },
           });
