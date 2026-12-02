@@ -19,6 +19,7 @@ export type Database = {
           created_at: string
           email: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -41,6 +42,7 @@ export type Database = {
           updated_at: string
           url: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -74,6 +76,7 @@ export type Database = {
           source: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           content: string
           created_at?: string
@@ -99,17 +102,18 @@ export type Database = {
           event_id: string
           event_type: string
           id: string
-          payload: Json
+          payload: NonNullable<Json>
           processed_at: string | null
           task_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           error?: string | null
           event_id: string
           event_type: string
           id?: string
-          payload: Json
+          payload: NonNullable<Json>
           processed_at?: string | null
           task_id?: string | null
         }
@@ -119,7 +123,7 @@ export type Database = {
           event_id?: string
           event_type?: string
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           processed_at?: string | null
           task_id?: string | null
         }
@@ -143,6 +147,7 @@ export type Database = {
           run_at: string
           task_id: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           after?: Json | null
@@ -172,6 +177,7 @@ export type Database = {
           provider: string
           source: Database["public"]["Enums"]["source_key"]
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -197,6 +203,7 @@ export type Database = {
           id: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email_id: string
@@ -216,6 +223,7 @@ export type Database = {
           message_id: string
           scanned_at: string
         }
+        ComputedFields: never
         Insert: {
           message_id: string
           scanned_at?: string
@@ -251,6 +259,7 @@ export type Database = {
           title: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           completed_at?: string | null
           created_at?: string
@@ -311,6 +320,7 @@ export type Database = {
           title: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           body?: string | null
           created_at?: string
@@ -349,6 +359,7 @@ export type Database = {
           title: string
           url: string | null
         }
+        ComputedFields: never
         Insert: {
           body?: string | null
           created_at?: string
@@ -380,6 +391,7 @@ export type Database = {
           user_agent: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           auth: string
           created_at?: string
@@ -410,6 +422,7 @@ export type Database = {
           title_key: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -437,6 +450,7 @@ export type Database = {
           source: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           duration_ms?: number | null
@@ -489,6 +503,7 @@ export type Database = {
           title: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           completed_at?: string | null
           created_at?: string
@@ -557,6 +572,7 @@ export type Database = {
           status: Database["public"]["Enums"]["member_status"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -578,7 +594,7 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      cleanup_old_logs: { Args: never; Returns: undefined }
+      cleanup_old_logs: { Args: Record<PropertyKey, never>; Returns: undefined }
       is_active_member: { Args: { _user_id: string }; Returns: boolean }
       luck_meeting_title_key: { Args: { _title: string }; Returns: string }
     }
