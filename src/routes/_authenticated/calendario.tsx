@@ -14,7 +14,8 @@ import { useMeetings, useTasks } from "@/lib/queries";
 import { supabase } from "@/integrations/supabase/client";
 import { moveGoogleEvent, patchGoogleEvent } from "@/lib/gcal.functions";
 import { spawnNextOccurrence } from "@/lib/recurrence";
-import { SOURCE_TINT, SOURCE_DOT, STATUS_LABEL, isMeetingLike, type Meeting, type SourceKey, type Task } from "@/lib/sources";
+import { SOURCE_TINT, SOURCE_DOT, STATUS_LABEL, shouldUseMeetingColor, type Meeting, type SourceKey, type Task } from "@/lib/sources";
+import { syncTaskToCalendar } from "@/lib/task-calendar.functions";
 import { useArchivedSources } from "@/lib/archived-sources";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { allDayRange, isAllDay, meetingDateKey } from "@/lib/all-day";
@@ -248,6 +249,7 @@ function CalendarPage() {
   const qc = useQueryClient();
   const moveGoogle = useServerFn(moveGoogleEvent);
   const patchGoogle = useServerFn(patchGoogleEvent);
+  const syncTaskGoogle = useServerFn(syncTaskToCalendar);
 
 
   const todayKey = fmtKey(new Date());
@@ -293,16 +295,8 @@ function CalendarPage() {
           const allDayItem = isAllDay(m);
           // Dia inteiro não tem horário: vai para a faixa "sem horário", sem 21:00 inventado.
           const startMin = allDayItem ? null : start.getHours() * 60 + start.getMinutes();
-          // Regra da Angi: tudo que entrou como compromisso da agenda Angi fica
-          // vermelho. Tarefas comuns da Angi continuam verdes, pois são CalItem task.
-          const fromAngiCalendar = m.google_account?.toLowerCase().includes("angisaude.com") === true;
-          const meetingColor =
-            fromAngiCalendar ||
-            m.source === "angi" ||
-            m.is_meeting === true ||
-            /reuni/i.test(
-              `${m.title} ${m.meeting_type ?? ""}`.normalize("NFD").replace(/[\u0300-\u036f]/g, ""),
-            );
+          // Vermelho depende do tipo escolhido, nunca da empresa ou do título.
+          const meetingColor = shouldUseMeetingColor(m);
           const rawDur = m.ends_at
             ? Math.round((new Date(m.ends_at).getTime() - start.getTime()) / 60000)
             : DEFAULT_MEETING_MIN;
@@ -346,14 +340,13 @@ function CalendarPage() {
   function taskItem(t: Task): CalItem {
     const hm = t.due_time ? t.due_time.slice(0, 5) : null;
     const startMin = hm ? Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5)) : null;
-    // Regra do LUCK: tarefa com nome de reunião também fica vermelha.
-    const meetingTask = isMeetingLike(t.title);
+    // Tarefa mantém a cor da empresa mesmo quando o título diz "reunião".
     return {
       kind: "task",
       id: t.id,
       title: t.title,
-      dot: meetingTask ? "bg-reuniao" : SOURCE_DOT[t.source],
-      tint: meetingTask ? "bg-reuniao/35 border-reuniao/70" : SOURCE_TINT[t.source],
+      dot: SOURCE_DOT[t.source],
+      tint: SOURCE_TINT[t.source],
       startMin,
       durationMin: (t as unknown as { duration_min?: number | null }).duration_min ?? DEFAULT_TASK_MIN,
       time: hm,
@@ -508,13 +501,13 @@ function CalendarPage() {
       qc.invalidateQueries({ queryKey: ["tasks"] });
       return;
     }
-    const { syncTaskToCalendar } = await import("@/lib/task-calendar.functions");
     try {
-      await syncTaskToCalendar({ data: { taskId: t.id } });
+      await syncTaskGoogle({ data: { taskId: t.id } });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       toast.success("Tarefa movida (LUCK + Google)");
-    } catch {
-      toast.success("Tarefa movida");
+    } catch (e) {
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      toast.error(`Tarefa movida no LUCK, mas não no Google: ${(e as Error).message}`);
     }
   }
 
@@ -663,10 +656,9 @@ function CalendarPage() {
           return;
         }
         try {
-          const { syncTaskToCalendar } = await import("@/lib/task-calendar.functions");
-          await syncTaskToCalendar({ data: { taskId: t.id } });
-        } catch {
-          /* mantém local */
+          await syncTaskGoogle({ data: { taskId: t.id } });
+        } catch (e) {
+          toast.error(`Salvo no LUCK, mas não no Google: ${(e as Error).message}`);
         }
         qc.invalidateQueries({ queryKey: ["tasks"] });
       })();
@@ -721,6 +713,7 @@ function CalendarPage() {
               googleEventId: m.google_event_id,
               title: v.title,
               startsAt: startIso,
+              endsAt: endIso,
               notes: m.notes ?? null,
               allDay: isAllDay({ starts_at: startIso, ends_at: endIso }),
             },

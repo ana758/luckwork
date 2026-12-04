@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { withAuthRetry } from "@/lib/auth-retry";
 import { WeekdayPicker } from "@/components/WeekdayPicker";
 import { weekdayDates } from "@/lib/recurrence";
-import { SOURCES, SOURCE_DOT, RECURRENCE_LABEL, isMeetingLike, type SourceKey, type Recurrence } from "@/lib/sources";
+import { SOURCES, SOURCE_DOT, RECURRENCE_LABEL, type SourceKey, type Recurrence } from "@/lib/sources";
+import { syncTaskToCalendar } from "@/lib/task-calendar.functions";
 
 /** Nova tarefa criada direto no calendário (dia e horário já preenchidos). */
 export function NewTaskModal({
@@ -28,52 +30,14 @@ export function NewTaskModal({
   const [weeks, setWeeks] = useState(4);
   const [notes, setNotes] = useState("");
   const qc = useQueryClient();
+  const syncTaskGoogle = useServerFn(syncTaskToCalendar);
 
   const save = useMutation({
     mutationFn: async () => {
       if (!title.trim()) throw new Error("Título é obrigatório.");
 
-      // Regra do LUCK: reunião criada em qualquer aba é reunião de verdade —
-      // vai para a aba Reuniões, fica vermelha e reflete no Google Agenda.
-      if (isMeetingLike(title) && recurrence === "none") {
-        if (!date) throw new Error("Escolha a data da reunião.");
-        const base = new Date(`${date}T${time || "09:00"}`);
-        const startsAt = base.toISOString();
-        const endsAt = new Date(base.getTime() + durationMin * 60_000).toISOString();
-        await withAuthRetry<{ id: string }>(() =>
-          supabase
-            .from("meetings")
-            .insert({
-              title: title.trim(),
-              source,
-              starts_at: startsAt,
-              ends_at: endsAt,
-              notes: notes.trim() || null,
-              meeting_type: "Reunião",
-              is_meeting: true,
-            })
-            .select("id")
-            .single(),
-        );
-        // Reflete no Google Agenda em segundo plano — não trava o salvamento.
-        void import("@/lib/gcal.functions")
-          .then(({ pushToGoogleCalendar }) =>
-            pushToGoogleCalendar({
-              data: {
-                title: title.trim(),
-                startsAt,
-                endsAt,
-                source,
-                notes: notes.trim() || null,
-                withMeetLink: false,
-              },
-            }),
-          )
-          .catch(() => {
-            /* segue só na LUCK */
-          });
-        return "meeting" as const;
-      }
+      // Este formulário cria sempre uma tarefa. O título nunca a transforma
+      // em reunião: para isso, a Ana escolhe explicitamente "Reunião".
 
       // Rotina por dias da semana: cria uma tarefa por ocorrência (uma série
       // sem fins de semana, por exemplo). Cada uma pode ser editada ou concluída
@@ -101,10 +65,9 @@ export function NewTaskModal({
         if (error) throw new Error(error.message);
         // Reflete no Google em segundo plano, uma por vez, sem travar a tela.
         void (async () => {
-          const { syncTaskToCalendar } = await import("@/lib/task-calendar.functions");
           for (const r of rows ?? []) {
             try {
-              await syncTaskToCalendar({ data: { taskId: r.id } });
+              await syncTaskGoogle({ data: { taskId: r.id } });
             } catch {
               /* segue só na LUCK */
             }
@@ -130,22 +93,14 @@ export function NewTaskModal({
           .single(),
       );
       // Reflete no Google Agenda em segundo plano — não trava o salvamento.
-      void import("@/lib/task-calendar.functions")
-        .then(({ syncTaskToCalendar }) => syncTaskToCalendar({ data: { taskId: created.id } }))
-        .catch(() => {
-          /* segue só na LUCK */
-        });
+      void syncTaskGoogle({ data: { taskId: created.id } }).catch(() => {
+        /* segue só na LUCK */
+      });
     },
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["tasks"] });
       qc.invalidateQueries({ queryKey: ["meetings"] });
-      toast.success(
-        res === "meeting"
-          ? "Reunião criada"
-          : typeof res === "number"
-            ? `Rotina criada: ${res} tarefas`
-            : "Tarefa criada",
-      );
+      toast.success(typeof res === "number" ? `Rotina criada: ${res} tarefas` : "Tarefa criada");
       onClose();
     },
     onError: (e: Error) => toast.error(e.message),

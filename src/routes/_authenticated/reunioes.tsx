@@ -13,7 +13,7 @@ import { aiAction } from "@/lib/ai.functions";
 import { isAllDay, meetingDateKey } from "@/lib/all-day";
 import { supabase } from "@/integrations/supabase/client";
 import { deleteGoogleEvent } from "@/lib/gcal.functions";
-import { SOURCE_CHIP, SOURCE_LABEL, type Meeting } from "@/lib/sources";
+import { SOURCE_CHIP, SOURCE_LABEL, shouldUseMeetingColor, type Meeting } from "@/lib/sources";
 
 export const Route = createFileRoute("/_authenticated/reunioes")({
   head: () => ({
@@ -110,15 +110,8 @@ function MeetingsPage() {
     () =>
       allMeetings.filter(
         (meeting) =>
-          // Mesma regra do vermelho no Calendário: se lá é reunião, aqui também.
-          (meeting.is_meeting !== false ||
-            meeting.source === "angi" ||
-            meeting.google_account?.toLowerCase().includes("angisaude.com") === true ||
-            /reuni/i.test(
-              `${meeting.title} ${meeting.meeting_type ?? ""}`
-                .normalize("NFD")
-                .replace(/[\u0300-\u036f]/g, ""),
-            )) &&
+          // Só o tipo Reunião entra aqui; palavras no título não bastam.
+          shouldUseMeetingColor(meeting) &&
           new Date(meeting.starts_at).getTime() >= monthStart &&
           !pending.has(meeting.id),
       ),

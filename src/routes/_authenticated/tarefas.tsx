@@ -9,7 +9,7 @@ import { endOfWeek, startOfWeek, useMeetings, useTasks } from "@/lib/queries";
 import {
   isOverdue,
   PRIORITY_LABEL,
-  isMeetingLike,
+  shouldUseMeetingColor,
   SOURCES,
   SOURCE_BORDER,
   SOURCE_TINT,
@@ -60,7 +60,12 @@ function inRange(task: Task) {
 }
 
 type AgendaMeta = { time: string; location: string | null };
-type VisibleTask = Task & { agenda?: AgendaMeta; sortAt: number };
+type VisibleTask = Task & {
+  agenda?: AgendaMeta;
+  sortAt: number;
+  is_meeting?: boolean;
+  meeting_type?: string | null;
+};
 
 const DOW = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 
@@ -95,6 +100,8 @@ function meetingToTask(m: Meeting): VisibleTask {
     created_at: m.starts_at,
     updated_at: m.starts_at,
     agenda: { time, location: m.location ?? null },
+    is_meeting: m.is_meeting,
+    meeting_type: m.meeting_type,
     sortAt: new Date(m.starts_at).getTime(),
   };
 }
@@ -860,7 +867,7 @@ function TaskCard({
   return (
     <div
       className={`cursor-grab active:cursor-grabbing rounded-lg border border-l-4 p-3 ${
-        isMeetingLike(task.title)
+        shouldUseMeetingColor(task)
           ? "border-reuniao/70 bg-reuniao/35"
           : `${SOURCE_BORDER[task.source]} ${SOURCE_TINT[task.source]}`
       }`}

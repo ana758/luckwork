@@ -14,17 +14,19 @@ export const isRemovedSource = (key: string | null | undefined) =>
   REMOVED_SOURCES.includes(key as SourceKey);
 
 /**
- * Regra do LUCK: tudo que é reunião é vermelho, venha da aba que vier.
- * Detecta pelo título (reunião, reuniao, meeting, call), sem acento.
- * Pedidos e preparação ("marcar reunião", "avisar da reunião", "preparar
- * reunião") são tarefas sobre a reunião — ficam com a cor da empresa.
+ * Vermelho é reservado a quem foi marcado explicitamente como reunião.
+ * O título e a empresa nunca mudam essa classificação: uma tarefa chamada
+ * "Treinar reunião" continua sendo uma tarefa e mantém a cor da empresa.
+ * O fallback de meeting_type preserva reuniões antigas anteriores a is_meeting.
  */
-export function isMeetingLike(title: string | null | undefined): boolean {
-  const t = (title ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  if (!/\b(reunioes|reuniao|meeting|call)\b/i.test(t)) return false;
-  const prep =
-    /\b(marcar|marque|agendar|agende|pedir|cobrar|confirmar|remarcar|falar|combinar|definir|avisar|preparar|lembrar|ver|checar)\b[^·]*\b(reuniao|meeting|call)\b/i;
-  return !prep.test(t);
+export function shouldUseMeetingColor(item: {
+  title?: string | null;
+  source?: SourceKey | null;
+  is_meeting?: boolean | null;
+  meeting_type?: string | null;
+}): boolean {
+  if (item.is_meeting === true) return true;
+  return item.is_meeting == null && item.meeting_type === "Reunião";
 }
 
 export const SOURCES: { key: SourceKey; label: string }[] = [

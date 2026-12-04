@@ -1,30 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { isMeetingLike } from "./sources";
+import { shouldUseMeetingColor } from "./sources";
 
-describe("isMeetingLike — regra do LUCK: reunião é reunião em qualquer aba", () => {
-  it("marca reunião pelo nome", () => {
-    expect(isMeetingLike("Reunião com Carlos Dias")).toBe(true);
-    expect(isMeetingLike("reuniao angi 11:00 duração 1:30")).toBe(true);
-    expect(isMeetingLike("REUNIÃO Apresentação Angi – Lucas")).toBe(true);
-    expect(isMeetingLike("Call com fornecedor")).toBe(true);
-    expect(isMeetingLike("meeting urbantech")).toBe(true);
+describe("shouldUseMeetingColor — vermelho só para reunião explícita", () => {
+  it("não transforma uma tarefa em reunião pela palavra no título", () => {
+    expect(
+      shouldUseMeetingColor({
+        title: "Treinar reunião",
+        source: "angi",
+        is_meeting: false,
+        meeting_type: "Compromisso",
+      }),
+    ).toBe(false);
   });
 
-  it("ignora acento e pontuação", () => {
-    expect(isMeetingLike("reunião")).toBe(true);
-    expect(isMeetingLike("reuniões da semana")).toBe(true);
+  it("usa vermelho quando o item foi criado no quadro Reunião", () => {
+    expect(
+      shouldUseMeetingColor({
+        title: "Treinamento",
+        source: "bruna",
+        is_meeting: true,
+        meeting_type: "Reunião",
+      }),
+    ).toBe(true);
   });
 
-  it("tarefa sobre reunião NÃO é vermelha", () => {
-    expect(isMeetingLike("confirmar com Rhaner horário da reunião com Lucas")).toBe(false);
-    expect(isMeetingLike("avisar mari mudanca de dia da reuniao")).toBe(false);
-    expect(isMeetingLike("preparar reunião tininha")).toBe(false);
-    expect(isMeetingLike("Marcar reunião com todas as pessoas que a Malu mandou")).toBe(false);
-    expect(isMeetingLike("ver mateus que dia da reunião - bahia")).toBe(false);
+  it("não usa vermelho só porque a empresa é Angi", () => {
+    expect(shouldUseMeetingColor({ source: "angi", is_meeting: false })).toBe(false);
   });
 
-  it("título vazio não é reunião", () => {
-    expect(isMeetingLike("")).toBe(false);
-    expect(isMeetingLike(null)).toBe(false);
+  it("preserva reuniões antigas marcadas pelo tipo, sem olhar o título", () => {
+    expect(shouldUseMeetingColor({ title: "Alinhamento", meeting_type: "Reunião" })).toBe(true);
+    expect(shouldUseMeetingColor({ title: "Reunião", meeting_type: "Compromisso" })).toBe(false);
   });
 });

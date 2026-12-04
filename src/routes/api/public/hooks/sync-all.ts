@@ -70,6 +70,22 @@ export const Route = createFileRoute("/api/public/hooks/sync-all")({
           await logSync("gcal", "error", { error: String(e?.message ?? e) });
         }
 
+        // E-mails da Angi com reunião/compromisso: entram direto no LUCK,
+        // sem confirmação, também quando ninguém está com o app aberto.
+        try {
+          const t = Date.now();
+          const { runEmailAppointments } = await import("@/lib/email-appointments.server");
+          const r = await runEmailAppointments(sb);
+          results.emailAppointments = r;
+          await logSync("email_appointments", "ok", {
+            imported: r.created,
+            duration_ms: Date.now() - t,
+          });
+        } catch (e: any) {
+          results.emailAppointments = { error: String(e?.message ?? e) };
+          await logSync("email_appointments", "error", { error: String(e?.message ?? e) });
+        }
+
         return Response.json({ ok: true, results });
       },
     },
